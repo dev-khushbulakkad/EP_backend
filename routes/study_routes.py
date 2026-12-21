@@ -1,15 +1,18 @@
 """AI study material generation and PDF export routes (/api/study/*)."""
 
 import datetime
+import logging
 from pathlib import Path
 from flask import Blueprint, jsonify, make_response, request, session
 
 from db.connection import get_db
 from utils.auth_helpers import login_required
 from utils.gemini_client import GeminiTransientError, generate_content, strip_code_fences
+from utils.http_helpers import sanitize_pdf_filename, server_error
 from utils.pdf_extractor import extract_pdf_text
 from utils.pdf_generator import html_to_pdf_bytes, normalize_question_paper_html
 
+logger = logging.getLogger(__name__)
 study_bp = Blueprint("study", __name__, url_prefix="/api/study")
 
 _STUDY_TABLE_ENSURED = False
@@ -552,9 +555,9 @@ def _handle_study_generation(mode: str):
     except GeminiTransientError as exc:
         return jsonify({"status": "error", "message": str(exc)}), 503
     except ValueError as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, f"study_{mode}_config", exc)
     except Exception as exc:
-        return jsonify({"status": "error", "message": f"Error: {exc}"}), 500
+        return server_error(logger, f"study_{mode}", exc)
 
 
 @study_bp.post("/summary")
@@ -588,9 +591,7 @@ def generate_pdf():
     data = request.get_json(silent=True) or {}
     html_content = (data.get("htmlContent") or "").strip()
     heading = (data.get("heading") or "ExamPlify Document").strip()
-    filename = (data.get("filename") or "Examplify_Output.pdf").strip()
-    if not filename.lower().endswith(".pdf"):
-        filename = f"{filename}.pdf"
+    filename = sanitize_pdf_filename(data.get("filename"), default="Examplify_Output.pdf")
 
     if not html_content:
         return jsonify({"status": "error", "message": "No HTML content provided."}), 400
@@ -599,10 +600,10 @@ def generate_pdf():
         pdf_bytes = html_to_pdf_bytes(html_content, heading=heading)
         response = make_response(pdf_bytes)
         response.headers["Content-Type"] = "application/pdf"
-        response.headers["Content-Disposition"] = f"attachment; filename={filename}"
+        response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
         return response
     except Exception as exc:
-        return jsonify({"status": "error", "message": f"Error generating PDF: {exc}"}), 500
+        return server_error(logger, "generate_pdf", exc, "Error generating PDF document.")
 
 
 @study_bp.get("/history")
@@ -630,7 +631,7 @@ def list_study_history():
         return jsonify({"status": "success", "materials": materials}), 200
     except Exception as exc:
         conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "study_db_route", exc)
     finally:
         conn.close()
 
@@ -659,6 +660,6 @@ def delete_study_material(material_id: int):
         return jsonify({"status": "success", "message": "Study material deleted."}), 200
     except Exception as exc:
         conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "study_db_route", exc)
     finally:
         conn.close()

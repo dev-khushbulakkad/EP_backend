@@ -1,5 +1,6 @@
 """Flask application factory for ExamPlify backend."""
 
+import logging
 from flask import Flask, jsonify
 from flask_cors import CORS
 
@@ -10,6 +11,12 @@ from routes.results_routes import results_bp
 from routes.scheduler_routes import scheduler_bp
 from routes.study_routes import study_bp
 
+_WEAK_SECRETS = {
+    "",
+    "examplify-dev-secret-change-me",
+    "change-this-to-a-strong-random-secret",
+}
+
 
 def create_app(test_config: dict | None = None) -> Flask:
     """Create and configure the Flask application instance."""
@@ -18,6 +25,16 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     if test_config:
         app.config.update(test_config)
+
+    if app.config.get("IS_PRODUCTION") and not app.config.get("TESTING"):
+        if (app.config.get("SECRET_KEY") or "").strip() in _WEAK_SECRETS:
+            raise RuntimeError("SECRET_KEY must be set to a strong secret in production.")
+
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        )
 
     allowed_origins = [
         origin.strip().rstrip("/")

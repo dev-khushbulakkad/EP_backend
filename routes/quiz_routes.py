@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import logging
 import os
 import uuid
 from flask import Blueprint, jsonify, request, session
@@ -10,7 +11,9 @@ from config import Config
 from db.connection import get_db
 from utils.auth_helpers import login_required
 from utils.gemini_client import GeminiTransientError, generate_content, parse_json_array
+from utils.http_helpers import server_error
 
+logger = logging.getLogger(__name__)
 quiz_bp = Blueprint("quiz", __name__, url_prefix="/api/quiz")
 
 
@@ -95,7 +98,7 @@ def list_today_quizzes():
         ]
         return jsonify({"status": "success", "quizzes": quizzes}), 200
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "quiz_read_route", exc)
     finally:
         conn.close()
 
@@ -159,7 +162,7 @@ def get_quiz_target():
             200,
         )
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "quiz_read_route", exc)
     finally:
         conn.close()
 
@@ -188,11 +191,11 @@ def generate_quiz():
         else str(syllabus)
     )
 
-    conn = get_db()
-    try:
-        with conn.cursor() as cur:
-            subject_id = data.get("subjectId")
-            if not subject_id and subject_name:
+    subject_id = data.get("subjectId")
+    if not subject_id and subject_name:
+        conn = get_db()
+        try:
+            with conn.cursor() as cur:
                 cur.execute(
                     "SELECT subject_id FROM subjects WHERE user_id = %s AND subject_name = %s",
                     (user_id, subject_name),
@@ -200,36 +203,48 @@ def generate_quiz():
                 subject_row = cur.fetchone()
                 if subject_row:
                     subject_id = subject_row["subject_id"]
+        except Exception as exc:
+            return server_error(logger, "generate_quiz_lookup", exc)
+        finally:
+            conn.close()
 
-            if not subject_id:
-                return jsonify({"status": "error", "message": "Subject not found."}), 404
+    if not subject_id:
+        return jsonify({"status": "error", "message": "Subject not found."}), 404
 
-            prompt = (
-                f"Generate {question_count} multiple choice questions with 4 options each, "
-                "the correct answer index (0-3), and a short 1-line explanation for why the correct "
-                f"answer is right from the following syllabus: {syllabus_str}. "
-                "Return strictly a JSON array of objects with keys "
-                "'question', 'options', 'answer', and 'explanation'."
+    try:
+        prompt = (
+            f"Generate {question_count} multiple choice questions with 4 options each, "
+            "the correct answer index (0-3), and a short 1-line explanation for why the correct "
+            f"answer is right from the following syllabus: {syllabus_str}. "
+            "Return strictly a JSON array of objects with keys "
+            "'question', 'options', 'answer', and 'explanation'."
+        )
+        quiz_model = os.getenv("GEMINI_QUIZ_MODEL", Config.GEMINI_MODEL)
+        raw_text = generate_content(
+            prompt=prompt,
+            model=quiz_model,
+            key_env_var="GEMINI_QUIZ_KEY",
+        )
+        questions = _normalize_questions(parse_json_array(raw_text))[:question_count]
+        if not questions:
+            return (
+                jsonify(
+                    {
+                        "status": "error",
+                        "message": "Could not generate valid quiz questions from Gemini.",
+                    }
+                ),
+                502,
             )
-            quiz_model = os.getenv("GEMINI_QUIZ_MODEL", Config.GEMINI_MODEL)
-            raw_text = generate_content(
-                prompt=prompt,
-                model=quiz_model,
-                key_env_var="GEMINI_QUIZ_KEY",
-            )
-            questions = _normalize_questions(parse_json_array(raw_text))[:question_count]
-            if not questions:
-                return (
-                    jsonify(
-                        {
-                            "status": "error",
-                            "message": "Could not generate valid quiz questions from Gemini.",
-                        }
-                    ),
-                    502,
-                )
+    except GeminiTransientError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 503
+    except Exception as exc:
+        return server_error(logger, "generate_quiz_ai", exc)
 
-            session_id = uuid.uuid4().hex
+    session_id = uuid.uuid4().hex
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO quiz_sessions (session_id, user_id, subject_id, quiz_no, questions_json)
@@ -238,35 +253,29 @@ def generate_quiz():
                 (session_id, user_id, int(subject_id), int(quiz_no), json.dumps(questions)),
             )
         conn.commit()
-
-        public_questions = [
-            {"question": q["question"], "options": q["options"]}
-            for q in questions
-        ]
-        return (
-            jsonify(
-                {
-                    "status": "success",
-                    "sessionId": session_id,
-                    "subjectId": int(subject_id),
-                    "quizNo": int(quiz_no),
-                    "questionCount": len(public_questions),
-                    "quiz": public_questions,
-                }
-            ),
-            200,
-        )
-    except GeminiTransientError as exc:
-        conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 503
-    except ValueError as exc:
-        conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 500
     except Exception as exc:
         conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "generate_quiz_save", exc)
     finally:
         conn.close()
+
+    public_questions = [
+        {"question": q["question"], "options": q["options"]}
+        for q in questions
+    ]
+    return (
+        jsonify(
+            {
+                "status": "success",
+                "sessionId": session_id,
+                "subjectId": int(subject_id),
+                "quizNo": int(quiz_no),
+                "questionCount": len(public_questions),
+                "quiz": public_questions,
+            }
+        ),
+        200,
+    )
 
 
 @quiz_bp.post("/submit")

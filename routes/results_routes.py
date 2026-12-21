@@ -1,11 +1,14 @@
 """Quiz results and subject analytics routes (/api/results/*)."""
 
 import datetime
+import logging
 from flask import Blueprint, jsonify, session
 
 from db.connection import get_db
 from utils.auth_helpers import login_required
+from utils.http_helpers import server_error
 
+logger = logging.getLogger(__name__)
 results_bp = Blueprint("results", __name__, url_prefix="/api/results")
 
 
@@ -21,8 +24,9 @@ def _format_taken_on(value) -> str:
 def get_results():
     """Return past quiz results table and per-subject chart statistics."""
     user_id = session.get("id")
-    conn = get_db()
+    conn = None
     try:
+        conn = get_db()
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -107,6 +111,7 @@ def get_results():
 
         return jsonify({"status": "success", "results": results, "subject_stats": subject_stats}), 200
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "get_results", exc)
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()

@@ -1,5 +1,6 @@
 """Authentication and profile management routes (/api/auth/*)."""
 
+import logging
 from flask import Blueprint, jsonify, request, session
 
 from db.connection import get_db
@@ -11,10 +12,13 @@ from utils.auth_helpers import (
     login_required,
     verify_password,
 )
+from utils.http_helpers import server_error
 
+logger = logging.getLogger(__name__)
 auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
 DEFAULT_AVATAR = "/avatars/avatar-01.png"
+APPROVED_AVATARS = {f"/avatars/avatar-{i:02d}.png" for i in range(1, 21)}
 
 
 def _normalize_avatar(path: str | None) -> str:
@@ -57,7 +61,7 @@ def next_userid():
             200,
         )
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "auth_route", exc)
     finally:
         conn.close()
 
@@ -82,6 +86,8 @@ def register():
             jsonify({"status": "error", "message": "Password must be at least 6 characters long."}),
             400,
         )
+    if profile_pic not in APPROVED_AVATARS:
+        return jsonify({"status": "error", "message": "Invalid avatar selection."}), 400
 
     conn = get_db()
     try:
@@ -120,7 +126,7 @@ def register():
         )
     except Exception as exc:
         conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "auth_write_route", exc)
     finally:
         conn.close()
 
@@ -161,7 +167,7 @@ def login():
 
         return jsonify({"status": "success", "user": _serialize_user(user)}), 200
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "auth_route", exc)
     finally:
         conn.close()
 
@@ -198,7 +204,7 @@ def get_session():
             200,
         )
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "auth_route", exc)
     finally:
         conn.close()
 
@@ -223,7 +229,7 @@ def get_me():
 
         return jsonify({"status": "success", "user": _serialize_user(user)}), 200
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "auth_route", exc)
     finally:
         conn.close()
 
@@ -245,6 +251,8 @@ def update_profile():
             jsonify({"status": "error", "message": "New password must be at least 6 characters long."}),
             400,
         )
+    if profile_pic and profile_pic not in APPROVED_AVATARS:
+        return jsonify({"status": "error", "message": "Invalid avatar selection."}), 400
 
     set_clauses = ["fullname = %s"]
     params: list = [fullname]
@@ -289,6 +297,6 @@ def update_profile():
         )
     except Exception as exc:
         conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "auth_write_route", exc)
     finally:
         conn.close()

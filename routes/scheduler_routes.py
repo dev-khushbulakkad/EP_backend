@@ -3,13 +3,16 @@
 import datetime
 from html import escape
 import json
+import logging
 from flask import Blueprint, jsonify, make_response, request, session
 
 from db.connection import get_db
 from utils.auth_helpers import login_required
 from utils.gemini_client import GeminiTransientError, generate_content, parse_json_array
+from utils.http_helpers import server_error
 from utils.pdf_generator import html_to_pdf_bytes
 
+logger = logging.getLogger(__name__)
 scheduler_bp = Blueprint("scheduler", __name__, url_prefix="/api/scheduler")
 
 
@@ -163,7 +166,6 @@ def create_schedule():
             )
         parsed_subjects.append((name, quiz_count, syllabus))
 
-    conn = get_db()
     try:
         prepared_subjects = []
         for name, quiz_count, syllabus in parsed_subjects:
@@ -179,7 +181,13 @@ def create_schedule():
                     502,
                 )
             prepared_subjects.append((name, quiz_count, syllabus, syllabus_parts))
+    except GeminiTransientError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 503
+    except Exception as exc:
+        return server_error(logger, "create_schedule_ai", exc)
 
+    conn = get_db()
+    try:
         with conn.cursor() as cur:
             if replace_existing:
                 cur.execute("DELETE FROM schedule WHERE user_id = %s", (user_id,))
@@ -209,15 +217,9 @@ def create_schedule():
             jsonify({"status": "success", "message": "Study schedule generated successfully."}),
             201,
         )
-    except GeminiTransientError as exc:
-        conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 503
-    except ValueError as exc:
-        conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 500
     except Exception as exc:
         conn.rollback()
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "create_schedule_db", exc)
     finally:
         conn.close()
 
@@ -231,7 +233,7 @@ def schedule_preview():
         schedule_data = _fetch_user_schedule(user_id)
         return jsonify({"status": "success", "schedule": schedule_data}), 200
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        return server_error(logger, "schedule_preview", exc)
 
 
 @scheduler_bp.post("/download-pdf")
@@ -280,7 +282,7 @@ def download_schedule_pdf():
         response.headers["Content-Disposition"] = "attachment; filename=Examplify_Schedule.pdf"
         return response
     except Exception as exc:
-        return jsonify({"status": "error", "message": f"Error generating schedule PDF: {exc}"}), 500
+        return server_error(logger, "download_schedule_pdf", exc, "Error generating schedule PDF.")
 
 
 @scheduler_bp.delete("")
